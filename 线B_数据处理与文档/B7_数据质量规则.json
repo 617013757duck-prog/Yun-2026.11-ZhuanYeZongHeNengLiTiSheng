@@ -1,0 +1,37 @@
+{
+  "version": "1.0.0",
+  "required": [
+    "TransactionID",
+    "TransactionAmt",
+    "TransactionDT",
+    "ProductCD",
+    "card1",
+    "card4",
+    "card6",
+    "addr1"
+  ],
+  "products": [
+    "C",
+    "H",
+    "R",
+    "S",
+    "W"
+  ],
+  "missing_rate": 0.5,
+  "drift_sigma": 3,
+  "ranges": {
+    "TransactionAmt": {
+      "min": 0,
+      "inclusive_min": false,
+      "max": 100000
+    },
+    "TransactionDT": {
+      "min": 0,
+      "inclusive_min": true
+    },
+    "TransactionID": {
+      "min": 0,
+      "inclusive_min": true
+    }
+  }
+}
