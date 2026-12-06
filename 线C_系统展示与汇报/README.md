@@ -1,72 +1,105 @@
 # 线C · 系统展示与汇报
 
-对应分工：**C2 演示系统原型**、**C3 告警展示设计**（C1 汇报 PPT、C4 讲稿见项目根目录）。
+对应任务：**C1 汇报 PPT、C2 演示系统、C3 告警展示、C4 讲稿、C6–C12 结题交付**。
 
-> **演示地址：http://localhost:8501**
-> 先双击 `启动演示.bat` 启动服务；也可双击 `打开演示网页.url` 直接打开浏览器。
+> **演示地址：http://localhost:8501**（局域网：`http://本机IP:8501`）
+> 双击 `启动演示.bat` 启动；也可双击 `打开演示网页.url`。
+
+## 系统概览
+
+「银行交易风控助手」是一个六页 Streamlit 工作台，覆盖从数据上传到告警处置的完整流程：
+
+| 页面 | 功能 |
+| --- | --- |
+| 概览 | 项目说明、关键指标、快速入口 |
+| 批量检测 | 原始/预处理 CSV 上传、多文件、质量报告、筛选排序分页、CSV/Excel 导出 |
+| 单笔录入 | 分组表单、默认值、三档预设、仪表盘、Top3 判定原因 |
+| 告警中心 | 等级/分数筛选、Top10、明细下钻、处置标记、导出 |
+| 模型说明 | v2 指标、模型选型、训练/消融/校准/时间外推图表 |
+| 使用说明 | 三步上手、E01–E07 错误码、字段与局限 |
 
 ## 目录结构
 
 | 文件 | 说明 |
 | --- | --- |
-| `predict.py` | 加载线A两个 LightGBM 模型，输入校验 + 推理封装 |
-| `streamlit_app.py` | C2 演示界面：上传 CSV → 产品分类 + 异常交易告警 |
-| `demo_cli.py` | 命令行自测脚本（不启动界面即可验证模型接入） |
-| `C3_告警展示设计.md` | 风险分级、标红/徽标规范、演示动线与验收清单 |
-| `C4_汇报讲稿.md` | 逐页讲稿、演示操作脚本、Q&A 与进度页周次说明 |
+| `streamlit_app.py` | 六页应用主体 |
+| `ui.py` | 设计令牌、CSS 与可复用组件 |
+| `data_layer.py` | A11 推理接口与 B9 质量报告适配层（前端不直接读模型） |
+| `demo_cli.py` | 命令行自测（原始/预处理自动识别） |
+| `fixtures/single_presets.csv` | 正常/关注/高风险三档单笔预设 |
+| `C3_告警展示设计.md` | 风险分级、展示规范、验收清单 |
+| `C4_汇报讲稿.md` | 结题演示讲稿、操作脚本、Q&A |
+| `C6_前端设计说明.md` | 信息架构、视觉规范、交互与状态设计 |
+| `部署说明.md` | C11 部署、局域网访问、故障排查 |
 | `requirements.txt` | 依赖清单 |
-| `截图/` | 运行截图（演示与验收用） |
+| `截图/` | 运行截图 |
 
-> C1 汇报 PPT 终稿位于项目根目录：`《专综》期中汇报-基于AI的对银行的数据管理.pptx`（12 页，按 A/B/C 代码任务的真实产出重新设计，含数据探查、预处理、模型训练、选型、评估与系统演示）。
+结题 PPT 与讲稿位于项目根目录：`《专综》结题汇报-基于AI的银行数据管理.pptx`、`结题讲稿与演示脚本.md`。
 
 ## 运行方式
 
-方式一（推荐，`uv` 自动准备依赖）：
+方式一（推荐）：双击 `启动演示.bat`。
+
+方式二（`uv`）：
 
 ```powershell
-uv run --with streamlit --with pandas --with numpy --with lightgbm streamlit run streamlit_app.py
+uv run --no-project --with streamlit==1.67.0 --with pandas --with numpy --with lightgbm --with openpyxl `
+  streamlit run streamlit_app.py --server.address 0.0.0.0 --server.port 8501
 ```
 
-方式二（普通 Python 环境）：
+方式三（已有 Python 环境）：
 
 ```powershell
 pip install -r requirements.txt
 streamlit run streamlit_app.py
 ```
 
-浏览器打开 `http://localhost:8501`。无界面自测：
+无界面自测：
 
 ```powershell
-python demo_cli.py            # 使用 10 行演示样例
-python demo_cli.py 你的.csv   # 指定预处理后的 CSV
+uv run --no-project --with pandas --with numpy --with lightgbm python demo_cli.py
 ```
-
-## 演示数据
-
-- 页面「使用演示样例数据」开关一键加载 10 行样例，覆盖 **5 类产品 × 2 种欺诈标签**。
-- 样例与真实标签来自 `线B_数据处理与文档/演示交接/`；样例仅用于功能核对，不代表模型整体性能。
 
 ## 输入格式
 
-- 必须是**线A预处理后的 422 列特征 CSV**（表头与模型特征名一致，类别列已编码）。
-- 支持 UTF-8 / GBK；缺列、重复列、非数值内容会给出明确报错；额外列自动忽略并提示。
-- 原始交易 CSV 不能直接上传，需先运行线A的 `preprocess.py`。
-- 若文件带有 `isFraud` / `ProductCD` 标签列，会自动识别并用于页面内的对照展示。
+### 原始交易 CSV（最少 8 列）
 
-## 模型接口（来自线A）
+`TransactionID, TransactionAmt, TransactionDT, ProductCD, card1, card4, card6, addr1`
+
+- 其余特征缺失时由 A11 按训练集填充值补齐；
+- 上传前经 B9 校验：E01 缺列、E02 类型、E03 越界、E04 空表、E05 超 20 万行；
+- 类别值必须是训练映射中的取值（如 card4：visa / mastercard / discover / american express / Unknown）。
+
+### 预处理 CSV
+
+422 列模型特征，表头与 `inference_api.load().features` 一致；适合线A/线B 直接交接的数据。
+
+两种格式都支持 UTF-8 / GBK，单文件上限 20 万行。
+
+## 模型接口
 
 | 任务 | 模型文件 | 输出 | 判定 |
 | --- | --- | --- | --- |
-| 异常交易检测 | `线A_模型训练/models/lgbm_fraud_final.txt` | 欺诈概率 | ≥ **0.17**（验证集 F1 最优阈值）触发告警 |
-| 数据分类 | `线A_模型训练/models/lgbm_product_classifier.txt` | 5 类概率 | argmax → C / H / R / S / W |
+| 异常交易检测 | `lgbm_fraud_final.txt` | 欺诈分数 0–1 | ≥0.17 高风险；0.08–0.17 关注；<0.08 正常 |
+| 交易产品分类 | `lgbm_product_classifier_final.txt` | 5 类概率 | argmax → C / H / R / S / W |
 
-两个模型特征名与顺序一致（422 列），代码按模型特征顺序自动重排输入。
+- 阈值来自 `metrics_fraud_final.json` 的 `thresholds` 与 `tuned_threshold`，前端不硬编码。
+- 推理统一走线A **A11** `inference_api`：`predict_batch` / `predict_one` / `quality_report`。
+- 原始上传校验统一走线B **B9** `data_quality_report.quality_report`。
 
 ## 验收情况
 
-- [x] 样例逐行输出产品类别与告警状态（自测：产品 100% 命中、欺诈 100% 一致）
-- [x] 缺列 / 非数值文件给出明确报错；额外列提示后忽略
-- [x] UTF-8 与 GBK 编码读取
-- [x] 结果 CSV 一键下载
-- [x] 界面截图见 `截图/`（演示用）
-- [ ] 课堂演示前按 `C3_告警展示设计.md` 第 5 节走一遍验收清单
+- [x] 六页导航与完整流程（C6）
+- [x] 原始/预处理上传、多文件、质量报告（C7）
+- [x] 结果筛选、排序、分页、CSV/Excel 导出（C8）
+- [x] 单笔录入：默认值、校验、仪表盘、Top3、三档预设（C9）
+- [x] 告警中心：筛选、下钻、处置标记、导出（C10）
+- [x] 依赖锁定、启动脚本、局域网访问说明（C11）
+- [x] 结题 PPT、讲稿、演示脚本、Q&A（C12）
+- [x] 10 行样例逐行输出产品与风险等级
+- [x] 缺列/空表等错误码可复现
+
+## 说明
+
+- 样例与真实标签仅用于功能核对，不代表模型整体性能。
+- 按时间切分外推时 F1 约 51.75%，与随机留出集的 81.99% 有差距，模型说明页已如实展示。

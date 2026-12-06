@@ -1,565 +1,844 @@
 # -*- coding: utf-8 -*-
+"""线C · 银行交易风控助手（Streamlit 六页工作台）
+
+页面：概览 / 批量检测 / 单笔录入 / 告警中心 / 模型说明 / 使用说明
+推理：线A A11 inference_api（阈值来自模型产物，当前告警 0.17、关注 0.08）
+校验：线B B9 data_quality_report（原始上传的 E01–E05 / W01–W03）
 """
-线C · C2 演示系统原型（Streamlit · 风控工作台版）
+from __future__ import annotations
 
-设计参考：
-- Microsoft Streamlit UI Template（自定义 CSS 的嵌入方式）
-- awesome-streamlit-themes 的 Financial 主题（冷静蓝、克制配色、统一令牌）
-- ACI 欺诈分析仪表盘复盘（风险色贯穿图表/徽标/表格，概览到告警下钻）
+import json
+from datetime import datetime
+from pathlib import Path
 
-功能保持不变：上传/样例 → 校验 → 产品分类 + 欺诈告警 → 明细 → 导出。
-"""
-import html
-import math
-
-import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-import predict as core
+import data_layer as dl
+import ui
 
-SAMPLE_CSV = core.ROOT / "线B_数据处理与文档" / "演示交接" / "模型输入样例.csv"
-SAMPLE_LABELS = core.ROOT / "线B_数据处理与文档" / "演示交接" / "样例真实标签.csv"
+ROOT = dl.ROOT
+FIG = ROOT / "线A_模型训练" / "figures"
+MODEL_DIR = ROOT / "线A_模型训练" / "models"
+B_DIR = ROOT / "线B_数据处理与文档"
 
-# ---------- 设计令牌 ----------
-INK = "#0F172A"
-MUTED = "#64748B"
-LINE = "#E2E8F0"
-CANVAS = "#F4F6FA"
-PRIMARY = "#1D4ED8"
-RED = "#B91C1C"
-AMBER = "#B45309"
-GREEN = "#15803D"
-PALETTE = ["#1D4ED8", "#0E7490", "#B45309", "#15803D", "#7C3AED"]
+st.set_page_config(page_title="银行交易风控助手", page_icon="🛡️", layout="wide")
+ui.inject_css()
 
-st.set_page_config(page_title="异常交易监控 | 银行数据管理", page_icon="🛡️", layout="wide")
-
-st.markdown("""
-<style>
-:root {
-  --ink:#0F172A; --muted:#64748B; --line:#E2E8F0; --canvas:#F4F6FA;
-  --primary:#1D4ED8; --red:#B91C1C; --amber:#B45309; --green:#15803D;
-}
-html, body, .stApp, [class*="st-"] {
-  font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-}
-.stApp { background: var(--canvas); }
-#MainMenu, footer, [data-testid="stToolbar"] { display: none; }
-[data-testid="stHeader"] { background: transparent; height: 0; }
-.block-container { max-width: 1220px; padding-top: 0.6rem; padding-bottom: 2rem; }
-
-/* ---------- 顶栏 ---------- */
-.topbar {
-  display:flex; justify-content:space-between; align-items:center;
-  padding: 12px 4px 14px 4px; border-bottom: 1px solid var(--line);
-  margin-bottom: 18px;
-}
-.tb-left { display:flex; align-items:center; gap:11px; }
-.mark {
-  width:38px; height:38px; border-radius:11px;
-  background: linear-gradient(135deg,#1D4ED8,#0E7490);
-  display:flex; align-items:center; justify-content:center;
-  box-shadow: 0 4px 12px rgba(29,78,216,.25);
-}
-.tb-name { font-size:14.5px; font-weight:700; color:var(--ink); line-height:1.25; }
-.tb-sub { font-size:11px; color:var(--muted); margin-top:1px; }
-.tb-right { display:flex; align-items:center; gap:8px; }
-.top-chip {
-  font-size:11.5px; color:#334155; background:#fff; border:1px solid var(--line);
-  padding:4px 10px; border-radius:7px; white-space:nowrap;
-}
-.top-chip.live { color:#0E7490; border-color:#BAE6FD; background:#F0F9FF; font-weight:600; }
-.top-chip.live::before {
-  content:""; display:inline-block; width:6px; height:6px; border-radius:50%;
-  background:#0E7490; margin-right:6px; vertical-align:middle;
-}
-
-/* ---------- 页头 ---------- */
-.page-head { display:flex; justify-content:space-between; align-items:flex-end; margin: 6px 0 18px 0; }
-.eyebrow { font-size:10.5px; letter-spacing:.16em; color:#94A3B8; font-weight:700; }
-.page-head h1 { margin:6px 0 4px 0; font-size:26px; font-weight:700; color:var(--ink); letter-spacing:-.01em; }
-.page-head p { margin:0; color:var(--muted); font-size:12.5px; }
-.head-meta { color:#94A3B8; font-size:11.5px; }
-
-/* ---------- 卡片容器 ---------- */
-div[data-testid="stVerticalBlockBorderWrapper"] {
-  background:#fff; border:1px solid var(--line); border-radius:14px;
-  box-shadow: 0 1px 2px rgba(15,23,42,.03), 0 10px 24px rgba(15,23,42,.04);
-}
-.card-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
-.card-title { font-size:13px; font-weight:700; color:var(--ink); }
-.card-hint { font-size:11px; color:#94A3B8; }
-
-/* ---------- KPI ---------- */
-.kpi {
-  background:#fff; border:1px solid var(--line); border-radius:14px; padding:14px 15px 13px 15px;
-  box-shadow: 0 1px 2px rgba(15,23,42,.03);
-}
-.kpi-top { display:flex; align-items:center; gap:8px; }
-.kpi-icon {
-  width:28px; height:28px; border-radius:8px; display:flex; align-items:center;
-  justify-content:center; flex:0 0 28px;
-}
-.kpi-label { font-size:11.5px; color:var(--muted); }
-.kpi-value { font-size:25px; font-weight:700; color:var(--ink); margin:8px 0 1px 0;
-  font-variant-numeric: tabular-nums; letter-spacing:-.02em; }
-.kpi-sub { font-size:10.5px; color:#94A3B8; }
-
-/* ---------- 表格 ---------- */
-.table-wrap { overflow-x:auto; }
-table.grid { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; }
-table.grid th {
-  background:#F8FAFC; color:#475569; font-weight:600; font-size:11px;
-  letter-spacing:.02em; padding:9px 12px; text-align:left;
-  border-bottom:1px solid var(--line); white-space:nowrap;
-}
-table.grid th.num, table.grid td.num { text-align:right; font-variant-numeric: tabular-nums; }
-table.grid td { padding:8px 12px; border-bottom:1px solid #F1F5F9; color:#1E293B; }
-table.grid tbody tr:hover td { background:#F8FAFC; }
-table.grid tr.high td { background:#FEF7F7; }
-table.grid tr.warn td { background:#FFFAF2; }
-table.grid tr.high:hover td { background:#FDEFEF; }
-table.grid tr.warn:hover td { background:#FFF6E8; }
-.dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:7px; }
-.badge { display:inline-block; padding:2px 8px; border-radius:6px; font-size:11px; font-weight:600; }
-.b-high { background:#FEE2E2; color:#B91C1C; }
-.b-warn { background:#FEF3C7; color:#B45309; }
-.b-ok   { background:#DCFCE7; color:#15803D; }
-.b-alert{ background:#B91C1C; color:#fff; }
-.pchip {
-  display:inline-block; min-width:24px; text-align:center; padding:1px 7px;
-  border-radius:5px; background:#EEF2FF; color:#1D4ED8; font-weight:700; font-size:11.5px;
-}
-.scorebar { display:inline-block; width:44px; height:4px; background:#EEF2F6;
-  border-radius:2px; margin-left:8px; vertical-align:middle; overflow:hidden; }
-.scorebar span { display:block; height:100%; border-radius:2px; }
-
-/* ---------- 仪表盘 ---------- */
-.gauge-flex { display:flex; align-items:center; justify-content:center; padding: 4px 0 0 0; }
-.gauge-meta { display:flex; justify-content:space-between; font-size:10.5px; color:#94A3B8; margin-top:-6px; }
-.detail-foot { margin-top:10px; font-size:12px; color:#334155; }
-
-/* ---------- 侧边栏 ---------- */
-section[data-testid="stSidebar"] { background:#fff; border-right:1px solid var(--line); }
-section[data-testid="stSidebar"] .block-container { padding-top:1.2rem; }
-.side-label { font-size:10.5px; font-weight:700; letter-spacing:.12em; color:#94A3B8; margin:16px 0 8px 0; }
-.side-card { border:1px solid var(--line); border-radius:12px; padding:12px 13px; margin-bottom:10px; }
-.model-row { display:flex; justify-content:space-between; align-items:center;
-  font-size:12px; color:#334155; padding:3px 0; }
-.model-row b { color:var(--ink); font-variant-numeric: tabular-nums; }
-.tag { background:#EFF6FF; color:#1D4ED8; border-radius:5px; padding:1px 7px; font-size:10px; font-weight:700; }
-.side-div { height:1px; background:#F1F5F9; margin:7px 0; }
-.side-note { font-size:11px; color:var(--muted); line-height:1.7; }
-
-div.stButton > button, div.stDownloadButton > button {
-  border-radius:9px; border:1px solid #D8E0EA; background:#fff; color:#0F172A;
-  font-weight:600; font-size:12.5px;
-}
-div.stButton > button:hover, div.stDownloadButton > button:hover {
-  border-color:#1D4ED8; color:#1D4ED8;
-}
-div[data-testid="stAlert"] { border-radius:10px; }
-[data-testid="stFileUploaderDropzone"] {
-  background:#FAFBFC; border:1px dashed #CBD5E1; border-radius:10px;
-}
-[data-testid="stFileUploaderDropzoneInstructions"] { display:none; }
-[data-testid="stFileUploaderDropzone"]:has([data-testid="stFileChip"]) button[aria-label="Add files"] {
-  display:none;
-}
-[data-testid="stFileChip"] { background:#F1F5F9; border-radius:8px; }
-details { border-radius:12px !important; border:1px solid var(--line) !important; background:#fff; }
-</style>
-""", unsafe_allow_html=True)
+BUNDLE = dl.bundle()
+TH, WARN, STRICT = BUNDLE.threshold, BUNDLE.warn_threshold, BUNDLE.strict_threshold
 
 
-@st.cache_resource
-def load_bundle():
-    return core.ModelBundle()
+# ---------------------------------------------------------------- 通用
+def load_json(path: Path) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
-def query_flag(name):
+def money(v):
     try:
-        return str(st.query_params.get(name, "")).lower() in ("1", "true", "yes")
+        return "{:,.2f}".format(float(v))
     except Exception:
-        return False
+        return "—"
 
 
-ICONS = {
-    "activity": '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
-    "alert": '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
-    "eye": '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>',
-    "pie": '<path d="M21.2 15.9A10 10 0 1 1 8 2.8"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
-    "target": '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
-}
+def goto(page: str):
+    """先记到中转键，下一次脚本开头再写 nav，避免修改已实例化的 radio。"""
+    st.session_state["_goto"] = page
+    st.rerun()
 
 
-def icon(name, color, size=15):
-    return ('<svg width="%d" height="%d" viewBox="0 0 24 24" fill="none" '
-            'stroke="%s" stroke-width="1.9" stroke-linecap="round" '
-            'stroke-linejoin="round">%s</svg>' % (size, size, color, ICONS[name]))
-
-
-def kpi(label, value, sub, icon_name, fg, bg):
-    return ('<div class="kpi"><div class="kpi-top">'
-            '<div class="kpi-icon" style="background:%s">%s</div>'
-            '<div class="kpi-label">%s</div></div>'
-            '<div class="kpi-value">%s</div><div class="kpi-sub">%s</div></div>'
-            % (bg, icon(icon_name, fg), label, value, sub))
-
-
-def section_head(s):
-    return ('<div class="page-head" style="margin:26px 0 12px 0">'
-            '<div><h1 style="font-size:16px;margin:0">%s</h1></div></div>' % s)
-
-
-def score_cell(score, threshold):
-    color = RED if score >= threshold else (AMBER if score >= 0.5 else GREEN)
-    return ('<span class="num">%.4f</span>'
-            '<span class="scorebar"><span style="width:%.0f%%;background:%s"></span></span>'
-            % (score, min(score, 1.0) * 100, color))
-
-
-def gauge_svg(score, threshold, color):
-    r, cx, cy = 104, 130, 128
-    length = math.pi * r
-    dash = max(0.0, min(score, 1.0)) * length
-    theta = math.pi * threshold
-    tx1 = cx - (r - 13) * math.cos(theta)
-    ty1 = cy - (r - 13) * math.sin(theta)
-    tx2 = cx - (r + 13) * math.cos(theta)
-    ty2 = cy - (r + 13) * math.sin(theta)
-    return (
-        '<svg width="270" height="160" viewBox="0 0 260 160">'
-        '<path d="M26 128 A104 104 0 0 1 234 128" fill="none" stroke="#EEF2F6" '
-        'stroke-width="16" stroke-linecap="round"/>'
-        '<path d="M26 128 A104 104 0 0 1 234 128" fill="none" stroke="%s" '
-        'stroke-width="16" stroke-linecap="round" stroke-dasharray="%.1f 999"/>'
-        '<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#0F172A" '
-        'stroke-width="2" stroke-linecap="round"/>'
-        '<text x="130" y="106" text-anchor="middle" font-size="34" font-weight="700" '
-        'fill="%s" font-family="Segoe UI, Microsoft YaHei">%.4f</text>'
-        '<text x="130" y="126" text-anchor="middle" font-size="10.5" fill="#94A3B8" '
-        'font-family="Segoe UI, Microsoft YaHei">欺诈分数</text>'
-        '<text x="22" y="150" font-size="10" fill="#94A3B8">0</text>'
-        '<text x="238" y="150" text-anchor="end" font-size="10" fill="#94A3B8">1.0</text>'
-        '<text x="130" y="150" text-anchor="middle" font-size="10" fill="#64748B">'
-        '阈值 %.2f</text></svg>' % (color, dash, tx1, ty1, tx2, ty2, color, score, threshold))
-
-
-def product_donut(counts, total):
-    df = pd.DataFrame({"类别": list(counts.index), "笔数": [int(v) for v in counts.values]})
-    return alt.Chart(df).mark_arc(innerRadius=62, outerRadius=88, cornerRadius=3,
-                                  padAngle=0.012).encode(
-        theta=alt.Theta("笔数:Q"),
-        color=alt.Color("类别:N", scale=alt.Scale(domain=list(counts.index),
-                                                  range=PALETTE),
-                        legend=alt.Legend(orient="right", title=None,
-                                          labelFontSize=11, symbolSize=90)),
-        tooltip=[alt.Tooltip("类别:N"), alt.Tooltip("笔数:Q")],
-    ).properties(height=240).configure_view(strokeWidth=0)
-
-
-def score_hist(scores, threshold):
-    df = pd.DataFrame({"score": np.asarray(scores, dtype=float)})
-    xenc = alt.X("score:Q", bin=alt.Bin(step=0.05, extent=[0, 1]),
-                 axis=alt.Axis(title="欺诈分数", labelFontSize=10, titleFontSize=10,
-                               grid=False, tickCount=11))
-    yenc = alt.Y("count():Q", axis=alt.Axis(title="交易笔数", labelFontSize=10,
-                                            titleFontSize=10, grid=True,
-                                            gridColor="#F1F5F9"))
-    base = alt.Chart(df)
-    normal = (base.transform_filter(alt.datum.score < threshold)
-              .mark_bar(color=PRIMARY, cornerRadius=2)
-              .encode(x=xenc, y=yenc,
-                      tooltip=[alt.Tooltip("count():Q", title="笔数")]))
-    alert = (base.transform_filter(alt.datum.score >= threshold)
-             .mark_bar(color=RED, cornerRadius=2)
-             .encode(x=xenc, y=yenc,
-                     tooltip=[alt.Tooltip("count():Q", title="笔数")]))
-    rule = alt.Chart(pd.DataFrame({"x": [threshold]})).mark_rule(
-        color=INK, strokeDash=[4, 4], size=1.2).encode(x="x:Q")
-    label = alt.Chart(pd.DataFrame({"x": [threshold], "t": ["阈值 %.2f" % threshold]})).mark_text(
-        align="left", dx=6, dy=-10, fontSize=10, color=INK).encode(x="x:Q", text="t:N")
-    return (normal + alert + rule + label).properties(height=240).configure_view(strokeWidth=0)
-
-
-def prob_bars(prob_row):
-    df = pd.DataFrame({"类别": list(prob_row.index),
-                       "概率": [round(float(v) * 100, 2) for v in prob_row.values]})
-    base = alt.Chart(df).encode(
-        x=alt.X("概率:Q", scale=alt.Scale(domain=[0, 100]),
-                axis=alt.Axis(title=None, grid=False, labels=False, ticks=False)),
-        y=alt.Y("类别:N", sort=list(prob_row.index),
-                axis=alt.Axis(title=None, labelFontSize=12, ticks=False)),
-    )
-    bars = base.mark_bar(cornerRadius=4, color=PRIMARY, height=18)
-    text = base.mark_text(align="left", dx=4, fontSize=11, color="#475569").encode(
-        x="概率:Q", text=alt.Text("概率:Q", format=".2f"))
-    return (bars + text).properties(height=200).configure_view(strokeWidth=0)
-
-
-bundle = load_bundle()
-threshold = bundle.alert_threshold
-
-# ---------- 顶栏 ----------
-st.markdown(
-    '<div class="topbar"><div class="tb-left">'
-    '<div class="mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
-    'stroke="#fff" stroke-width="1.8" stroke-linejoin="round">'
-    '<path d="M12 2 4 5v6c0 5 3.5 9.5 8 11 4.5-1.5 8-6 8-11V5l-8-3z"/>'
-    '<path d="m9 12 2 2 4-4"/></svg></div>'
-    '<div><div class="tb-name">银行数据管理平台</div>'
-    '<div class="tb-sub">风控分析工作台 · 期中演示</div></div></div>'
-    '<div class="tb-right"><span class="top-chip">LightGBM ×2</span>'
-    '<span class="top-chip">告警阈值 %.2f</span>'
-    '<span class="top-chip live">演示环境</span></div></div>' % threshold,
-    unsafe_allow_html=True)
-
-# ---------- 页头 ----------
-st.markdown(
-    '<div class="page-head"><div>'
-    '<div class="eyebrow">RISK MONITORING</div>'
-    '<h1>异常交易监控</h1>'
-    '<p>上传预处理后的交易数据，自动输出产品分类标签与异常交易告警</p>'
-    '</div><div class="head-meta">%d 维特征 · 五分类 + 二分类</div></div>'
-    % len(bundle.features), unsafe_allow_html=True)
-
-# ---------- 侧边栏 ----------
-with st.sidebar:
-    st.markdown('<div class="side-label">模型</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="side-card">'
-        '<div class="model-row"><span>异常交易检测</span><span class="tag">LightGBM</span></div>'
-        '<div class="model-row"><span>交易产品分类</span><span class="tag">LightGBM</span></div>'
-        '<div class="side-div"></div>'
-        '<div class="model-row"><span>告警阈值</span><b>%.2f</b></div>'
-        '<div class="model-row"><span>关注线</span><b>%.2f</b></div>'
-        '<div class="model-row"><span>输入特征</span><b>%d 列</b></div>'
-        '</div>' % (threshold, bundle.warn_threshold, len(bundle.features)),
-        unsafe_allow_html=True)
-    st.markdown('<div class="side-label">输入数据</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="side-card"><div class="side-note">'
-        '线A预处理后的 CSV：<br>· 含全部 %d 个特征列<br>· 类别列已编码<br>'
-        '· 可附带 isFraud / ProductCD 标签列用于对照<br>· 缺列 / 非数值会明确报错'
-        '</div></div>' % len(bundle.features), unsafe_allow_html=True)
-    if SAMPLE_CSV.exists():
-        st.download_button("下载演示样例 CSV（10 行）", data=SAMPLE_CSV.read_bytes(),
-                           file_name="模型输入样例.csv", mime="text/csv",
-                           use_container_width=True)
-    st.caption("模型与预处理来自线A，样例来自线B。仅用于课程演示。")
-
-# ---------- 数据入口 ----------
-with st.container(border=True):
-    c1, c2 = st.columns([1.05, 2.1], gap="large")
-    with c1:
-        use_sample = st.toggle("使用演示样例数据（10 行）",
-                               value=query_flag("sample"), key="use_sample")
-    with c2:
-        if use_sample:
-            st.caption("已加载演示样例（5 类产品 × 2 种欺诈标签）；关闭开关可上传文件。")
-        else:
-            st.caption("支持 UTF-8 / GBK；表头需与模型特征名一致（共 %d 列）。"
-                       % len(bundle.features))
-    uploaded = None
-    if not use_sample:
-        uploaded = st.file_uploader("上传预处理后的交易 CSV（UTF-8 / GBK）", type=["csv"])
-
-df_raw = None
-labels = None
-source_name = ""
-if use_sample:
-    if SAMPLE_CSV.exists():
-        df_raw = core.read_csv_any(str(SAMPLE_CSV))
-        source_name = "演示样例（10 行）"
-        if SAMPLE_LABELS.exists():
-            labels = core.read_csv_any(str(SAMPLE_LABELS))
-    else:
-        st.error("未找到演示样例：%s" % SAMPLE_CSV)
-elif uploaded is not None:
+def safe_int(v, default=0):
     try:
-        df_raw = core.read_csv_any(uploaded)
-        source_name = uploaded.name
-    except Exception as exc:
-        st.error("读取文件失败：%s" % exc)
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return default
+        return int(float(v))
+    except Exception:
+        return default
 
-if df_raw is None:
-    with st.container(border=True):
-        st.markdown(
-            '<div class="card-title">开始使用</div>'
-            '<div class="card-hint" style="margin-top:6px;line-height:1.9">'
-            '① 打开上方「使用演示样例数据」开关，或<br>'
-            '② 上传一份线A预处理后的交易 CSV（%d 列特征）</div>' % len(bundle.features),
-            unsafe_allow_html=True)
-    st.stop()
 
-try:
-    result, info, proba = core.predict(bundle, df_raw)
-except ValueError as exc:
-    st.error("输入校验未通过：%s" % exc)
-    st.stop()
-except Exception as exc:
-    st.exception(exc)
-    st.stop()
+def safe_float(v, default=0.0):
+    try:
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return default
+        return float(v)
+    except Exception:
+        return default
 
-if info["extra_columns"]:
-    shown = "、".join(info["extra_columns"][:8]) + (
-        " 等" if len(info["extra_columns"]) > 8 else "")
-    st.warning("已忽略 %d 个额外列：%s" % (len(info["extra_columns"]), shown))
 
-# ---------- KPI ----------
-cols = st.columns(5, gap="small")
-cols[0].markdown(kpi("交易总数", "%d" % info["rows"], source_name,
-                     "activity", PRIMARY, "#EFF6FF"), unsafe_allow_html=True)
-cols[1].markdown(kpi("高风险告警", "%d" % info["alert_count"],
-                     "分数 ≥ %.2f" % threshold, "alert", RED, "#FEF2F2"),
-                 unsafe_allow_html=True)
-cols[2].markdown(kpi("关注", "%d" % info["warn_count"],
-                     "%.2f ≤ 分数 < %.2f" % (bundle.warn_threshold, threshold),
-                     "eye", AMBER, "#FFFBEB"),
-                 unsafe_allow_html=True)
-cols[3].markdown(kpi("告警率", "%.1f%%" % (100 * info["alert_rate"]),
-                     "占全部交易比例", "pie", PRIMARY, "#EFF6FF"),
-                 unsafe_allow_html=True)
-cols[4].markdown(kpi("平均欺诈分数", "%.4f" % info["avg_score"],
-                     "模型输出均值", "target", "#0E7490", "#ECFEFF"),
-                 unsafe_allow_html=True)
+def fmt_pct(v):
+    try:
+        return "%.2f%%" % (100 * float(v))
+    except Exception:
+        return "—"
 
-# ---------- 图表 ----------
-st.markdown(section_head("分布概览"), unsafe_allow_html=True)
-chart_l, chart_r = st.columns([1.6, 1], gap="large")
-with chart_l:
-    with st.container(border=True):
-        st.markdown('<div class="card-head"><div class="card-title">欺诈分数分布</div>'
-                    '<div class="card-hint">红色为告警区间（≥ %.2f）</div></div>' % threshold,
-                    unsafe_allow_html=True)
-        st.altair_chart(score_hist(result["欺诈分数"].values, threshold),
-                        use_container_width=True)
-with chart_r:
-    with st.container(border=True):
-        st.markdown('<div class="card-head"><div class="card-title">产品分类构成</div>'
-                    '<div class="card-hint">共 %d 笔</div></div>' % len(result),
-                    unsafe_allow_html=True)
-        counts = (result["产品类别"].value_counts()
-                  .reindex(bundle.classes).fillna(0).astype(int))
-        st.altair_chart(product_donut(counts, len(result)), use_container_width=True)
 
-# ---------- 告警列表 ----------
-st.markdown(section_head("逐笔告警"), unsafe_allow_html=True)
-
-tool_l, tool_r = st.columns([2.4, 1], gap="small")
-with tool_l:
+def show_quality(name: str, meta: dict):
+    q = meta.get("quality") or {}
+    valid = q.get("valid", True)
     st.markdown(
-        '<span class="badge b-high">高风险 %d</span>&nbsp;&nbsp;'
-        '<span class="badge b-warn">关注 %d</span>&nbsp;&nbsp;'
-        '<span class="badge b-ok">正常 %d</span>'
-        % (info["alert_count"], info["warn_count"],
-           info["rows"] - info["alert_count"] - info["warn_count"]),
+        '<div class="card-head"><div class="card-title">%s</div>'
+        '<div>%s<span class="card-hint"> · %s 模式 · %s 行</span></div></div>'
+        % (name, ui.badge("正常" if valid else "高风险", "校验通过" if valid else "存在阻断错误"),
+           "原始" if meta.get("mode") == "raw" else "预处理", q.get("rows", "-")),
         unsafe_allow_html=True)
-with tool_r:
-    st.download_button("导出预测结果 CSV",
-                       data=result.to_csv(index=False).encode("utf-8-sig"),
-                       file_name="预测结果.csv", mime="text/csv",
+    if not valid:
+        errors = pd.DataFrame(q.get("errors") or [])
+        if not errors.empty:
+            st.error("原始数据未通过校验，已跳过推理。共 %d 处错误。" % q.get("error_count", 0))
+            st.dataframe(errors.head(20), use_container_width=True, hide_index=True)
+        else:
+            st.error("原始数据未通过校验，已跳过推理。")
+        return
+    cols = st.columns(4)
+    cols[0].metric("有效行数", "%s" % q.get("rows", meta.get("rows", "-")))
+    cols[1].metric("错误数", "%s" % q.get("error_count", 0))
+    cols[2].metric("警告数", "%s" % len(q.get("warnings") or []))
+    cols[3].metric("缺失列提示", "%s" % len(q.get("absent_optional_columns") or []))
+    warnings = q.get("warnings") or []
+    if warnings:
+        st.warning("；".join("%s %s" % (w.get("code", ""), w.get("message", ""))
+                             for w in warnings[:6]))
+    missing = [m for m in (q.get("missing_top") or []) if m.get("rate", 0) > 0]
+    if missing:
+        st.caption("缺失率 Top10：" + "　".join(
+            "%s %.1f%%" % (m["column"], 100 * m.get("rate", 0)) for m in missing))
+    dist = q.get("distribution") or {}
+    if dist:
+        st.caption("产品分布：" + "　".join(
+            "%s %d 笔（%.1f%%）" % (k, v.get("count", 0), 100 * v.get("rate", 0))
+            for k, v in dist.items()))
+
+
+def table_html(df: pd.DataFrame, page_df: pd.DataFrame, start: int) -> str:
+    status = st.session_state.get("status", {})
+    show_tid = "TransactionID" in df.columns and df["TransactionID"].notna().any()
+    rows = []
+    for i, (_, r) in enumerate(page_df.iterrows()):
+        idx = start + i
+        risk = r.get("risk_level", "正常")
+        key = dl.row_key(r, idx)
+        st_text = status.get(key, "待处理")
+        st_cls = {"待处理": "b-muted", "已复核": "b-ok", "已拦截": "b-alert"}.get(st_text, "b-muted")
+        tid = "<td>%s</td>" % r.get("TransactionID", "—") if show_tid else ""
+        rows.append(
+            '<tr class="%s"><td class="num">%d</td><td>%s</td>%s'
+            '<td><span class="pchip">%s</span></td><td class="num">%.4f</td>'
+            '<td class="num">%s</td><td class="num">%s</td><td>%s</td>'
+            '<td>%s</td><td><span class="badge %s">%s</span></td></tr>' % (
+                {"高风险": "high", "关注": "warn", "正常": ""}.get(risk, ""),
+                idx + 1, r.get("来源文件", "—"), tid,
+                r.get("ProductCD_pred", "—"), float(r.get("ProductCD_confidence", 0) or 0),
+                money(r.get("TransactionAmt", None)), ui.score_cell(
+                    float(r.get("fraud_score", 0)), TH, WARN),
+                ui.badge(risk), r.get("decision", "—"), st_cls, st_text))
+    th_tid = "<th>交易 ID</th>" if show_tid else ""
+    return ('<div class="table-wrap"><table class="grid"><thead><tr>'
+            '<th class="num">#</th><th>来源</th>%s<th>产品</th>'
+            '<th class="num">置信度</th><th class="num">金额</th>'
+            '<th class="num">欺诈分数</th><th>风险等级</th><th>处置</th><th>状态</th>'
+            '</tr></thead><tbody>%s</tbody></table></div>' % (th_tid, "".join(rows)))
+
+
+# ---------------------------------------------------------------- 概览
+def page_overview():
+    ui.page_head("银行交易风控助手",
+                 "基于 IEEE-CIS 真实交易数据的分类与异常检测工作台",
+                 "v2 正式模型 · 422 维特征 · 六页完整流程")
+    metrics = load_json(MODEL_DIR / "metrics_fraud_final.json")["tuned_threshold"]
+    prod = load_json(MODEL_DIR / "metrics_product_classifier_final.json")
+    cols = st.columns(5, gap="small")
+    cols[0].markdown(ui.kpi("欺诈 F1", "%.2f%%" % (100 * metrics["f1"]), "v2 · 阈值 0.17",
+                            "target", ui.PRIMARY, "#EFF6FF"), unsafe_allow_html=True)
+    cols[1].markdown(ui.kpi("误报率", "%.2f%%" % (100 * metrics["fpr"]), "测试集 118,108 笔",
+                            "alert", ui.GREEN, "#F0FDF4"), unsafe_allow_html=True)
+    cols[2].markdown(ui.kpi("产品分类", "%.2f%%" % (100 * prod["测试集"]["accuracy"]),
+                            "Macro-F1 %.2f%%" % (100 * prod["测试集"]["f1_macro"]),
+                            "pie", ui.PRIMARY, "#EFF6FF"), unsafe_allow_html=True)
+    cols[3].markdown(ui.kpi("交易样本", "590,540", "欺诈 20,663 笔（3.50%）",
+                            "activity", "#0E7490", "#ECFEFF"), unsafe_allow_html=True)
+    cols[4].markdown(ui.kpi("输入特征", "422", "原始 434 列 → 清洗编码",
+                            "upload", ui.AMBER, "#FFFBEB"), unsafe_allow_html=True)
+
+    ui.section("项目说明", "目标、任务与输出")
+    c1, c2 = st.columns([1.35, 1], gap="large")
+    with c1:
+        with st.container(border=True):
+            st.markdown(
+                '<div class="card-title">面向银行管理人员与风控人员</div>'
+                '<div class="card-hint" style="line-height:1.9;margin-top:8px">'
+                '银行每天产生海量交易数据，人工整理与风险筛查效率低、异常交易容易遗漏。<br>'
+                '系统输入客户信息与交易流水，输出 <b>产品分类标签</b> 与 <b>异常交易告警</b>，'
+                '用 F1 与误报率衡量效果，让风控人员专注处理真正可疑的案例。</div>',
+                unsafe_allow_html=True)
+            st.markdown("")
+            st.markdown(
+                '<div class="card-title">两类 AI 任务</div>'
+                '<div class="card-hint" style="line-height:1.9;margin-top:6px">'
+                '① 交易产品五分类（C / H / R / S / W）　'
+                '② 欺诈交易二分类（isFraud）</div>', unsafe_allow_html=True)
+    with c2:
+        with st.container(border=True):
+            st.markdown('<div class="card-title">快速开始</div>', unsafe_allow_html=True)
+            st.caption("演示样例已就绪，可直接进入对应页面。")
+            if st.button("→ 批量检测（10 行样例）", use_container_width=True):
+                goto("批量检测")
+            if st.button("→ 单笔录入", use_container_width=True):
+                goto("单笔录入")
+            if st.button("→ 告警中心", use_container_width=True):
+                goto("告警中心")
+
+    ui.section("系统能力", "六个页面覆盖从数据到处置的完整闭环")
+    items = [
+        ("概览", "项目说明、关键指标与快速入口"),
+        ("批量检测", "原始/预处理 CSV 上传、质量校验、结果筛选与导出"),
+        ("单笔录入", "分组表单录入，仪表盘 + Top3 判定原因"),
+        ("告警中心", "等级筛选、明细下钻、处置标记与统计"),
+        ("模型说明", "指标、选型、训练曲线、消融与可信性验证"),
+        ("使用说明", "三步上手、错误码、字段说明与局限"),
+    ]
+    cols = st.columns(3, gap="small")
+    for i, (name, desc) in enumerate(items):
+        with cols[i % 3]:
+            with st.container(border=True):
+                st.markdown('<div class="card-title">%s</div>'
+                            '<div class="card-hint" style="margin-top:4px;line-height:1.7">%s</div>'
+                            % (name, desc), unsafe_allow_html=True)
+
+    ui.section("版本与口径", "结题版本")
+    st.info("正式模型：LightGBM v2（`lgbm_fraud_final.txt` / `lgbm_product_classifier_final.txt`）；"
+            "告警阈值 0.17、关注线 0.08、严格线 0.11 均由验证集推导并随模型产物携带。"
+            "期中 v1 仅用于历史对照。")
+
+
+# ---------------------------------------------------------------- 批量
+def _process_files(payloads, forced_mode):
+    results, files, errors = [], [], []
+    for name, payload in payloads:
+        try:
+            df = dl.read_bytes(payload)
+        except Exception as exc:
+            errors.append("%s：读取失败（%s）" % (name, exc))
+            continue
+        mode = forced_mode if forced_mode != "自动识别" else dl.detect_mode(df)
+        try:
+            q = dl.quality_report(df, mode)
+        except Exception as exc:
+            errors.append("%s：质量校验失败（%s）" % (name, exc))
+            continue
+        files.append({"name": name, "mode": mode, "quality": q, "rows": len(df)})
+        if q.get("valid", True) is False:
+            continue
+        try:
+            res = dl.predict(df, mode=mode)
+        except Exception as exc:
+            errors.append("%s：推理失败（%s）" % (name, exc))
+            continue
+        res["来源文件"] = name
+        results.append(res)
+    if results:
+        st.session_state["batch"] = {
+            "df": pd.concat(results, ignore_index=True),
+            "files": files,
+            "errors": errors,
+            "ts": datetime.now().strftime("%H:%M:%S"),
+        }
+    else:
+        st.session_state["batch"] = {"df": pd.DataFrame(), "files": files,
+                                     "errors": errors,
+                                     "ts": datetime.now().strftime("%H:%M:%S")}
+
+
+def page_batch():
+    ui.page_head("批量检测", "上传原始或预处理格式的交易 CSV，自动完成分类与欺诈评分",
+                 "上限 20 万行 / 文件 · 单批最多 5 个文件")
+    with st.container(border=True):
+        c1, c2 = st.columns([1.5, 1], gap="large")
+        with c1:
+            files = st.file_uploader("上传交易 CSV（可多选）", type=["csv"],
+                                     accept_multiple_files=True)
+            mode = st.selectbox("输入格式", ["自动识别", "原始格式", "预处理格式"])
+        with c2:
+            threshold = st.slider("告警阈值", 0.02, 0.50, float(TH), 0.01,
+                                  help="默认取模型产物的验证集最优阈值；调整后只重算等级，不重新推理")
+            st.caption("关注线固定为 %.2f；严格线 %.2f（误报率 ≤0.5%%）" % (WARN, STRICT))
+        b1, b2, b3 = st.columns([1, 1, 1.2])
+        run = b1.button("开始检测", type="primary", use_container_width=True)
+        sample_p = b2.button("加载 10 行样例（预处理）", use_container_width=True)
+        sample_r = b3.button("加载原始样例（8 列）", use_container_width=True)
+
+    if sample_p:
+        df = dl.read_path(dl.SAMPLE_PROCESSED)
+        q = dl.quality_report(df, "processed")
+        res = dl.predict(df, "processed")
+        res["来源文件"] = "演示样例（预处理）"
+        st.session_state["batch"] = {"df": res,
+                                     "files": [{"name": "模型输入样例.csv", "mode": "processed",
+                                                "quality": q, "rows": len(df)}],
+                                     "errors": [], "ts": datetime.now().strftime("%H:%M:%S")}
+        st.rerun()
+    if sample_r:
+        df = dl.read_path(dl.SAMPLE_RAW)
+        q = dl.quality_report(df, "raw")
+        res = dl.predict(df, "raw")
+        res["来源文件"] = "演示样例（原始）"
+        st.session_state["batch"] = {"df": res,
+                                     "files": [{"name": "valid_raw.csv", "mode": "raw",
+                                                "quality": q, "rows": len(df)}],
+                                     "errors": [], "ts": datetime.now().strftime("%H:%M:%S")}
+        st.rerun()
+    if run and files:
+        payloads = [(f.name, f.getvalue()) for f in files]
+        _process_files(payloads, mode)
+        st.rerun()
+    elif run and not files:
+        st.warning("请先选择 CSV 文件，或使用下方样例。")
+
+    batch = st.session_state.get("batch")
+    if not batch:
+        with st.container(border=True):
+            st.markdown('<div class="card-title">还没有检测结果</div>'
+                        '<div class="card-hint" style="margin-top:6px;line-height:1.8">'
+                        '上传 CSV 后点击「开始检测」，或直接加载内置样例。<br>'
+                        '原始格式最少需要 TransactionID / TransactionAmt / TransactionDT / '
+                        'ProductCD / card1 / card4 / card6 / addr1 八列。</div>',
+                        unsafe_allow_html=True)
+        return
+
+    df = batch["df"]
+    if df is None or df.empty:
+        st.error("没有可用的检测结果。")
+        for meta in batch.get("files", []):
+            show_quality(meta["name"], meta)
+        for msg in batch.get("errors", []):
+            st.error(msg)
+        return
+
+    st.caption("检测完成于 %s ｜ 共 %d 笔 ｜ 本次阈值 %.2f"
+               % (batch.get("ts", "-"), len(df), threshold))
+
+    if batch.get("files"):
+        with st.expander("数据质量报告", expanded=False):
+            for meta in batch["files"]:
+                show_quality(meta["name"], meta)
+                st.divider()
+
+    show = dl.recompute_risk(df, threshold=threshold, warn=WARN)
+    ui.section("检测概览", "阈值调整后即时重算等级")
+    counts = show["risk_level"].value_counts()
+    cols = st.columns(6, gap="small")
+    cards = [
+        ("交易总数", len(show), "本次推理样本", "activity", ui.PRIMARY, "#EFF6FF"),
+        ("高风险", int(counts.get("高风险", 0)), "分数 ≥ %.2f" % threshold,
+         "alert", ui.RED, "#FEF2F2"),
+        ("关注", int(counts.get("关注", 0)), "%.2f–%.2f" % (WARN, threshold),
+         "eye", ui.AMBER, "#FFFBEB"),
+        ("正常", int(counts.get("正常", 0)), "分数 < %.2f" % WARN,
+         "target", ui.GREEN, "#F0FDF4"),
+        ("告警率", "%.1f%%" % (100 * counts.get("高风险", 0) / len(show)),
+         "高风险占比", "pie", ui.PRIMARY, "#EFF6FF"),
+        ("平均分数", "%.4f" % show["fraud_score"].mean(), "模型输出均值",
+         "upload", "#0E7490", "#ECFEFF"),
+    ]
+    for c, (label, value, sub, ic, fg, bg) in zip(cols, cards):
+        c.markdown(ui.kpi(label, str(value), sub, ic, fg, bg), unsafe_allow_html=True)
+
+    ui.section("结果筛选", "排序、筛选与分页在已算分数上进行")
+    f1, f2, f3, f4 = st.columns([1.1, 1.1, 1.2, 1.1], gap="small")
+    with f1:
+        levels = st.multiselect("风险等级", dl.RISK_ORDER, default=dl.RISK_ORDER)
+    with f2:
+        score_range = st.slider("分数区间", 0.0, 1.0, (0.0, 1.0), 0.01)
+    with f3:
+        sort_by = st.selectbox("排序", ["分数从高到低", "分数从低到高", "金额从高到低", "按风险等级"])
+    with f4:
+        page_size = st.selectbox("每页", [50, 100, 500], index=1)
+
+    s1, s2, s3 = st.columns([1.4, 1, 1], gap="small")
+    with s1:
+        keyword = st.text_input("搜索交易 ID", "")
+    with s2:
+        has_amt = "TransactionAmt" in show.columns
+        amt_min = st.number_input("最低金额", value=0.0, min_value=0.0, step=10.0) if has_amt else 0.0
+    with s3:
+        amt_max = st.number_input("最高金额", value=0.0, min_value=0.0, step=1000.0,
+                                  help="0 表示不限制") if has_amt else 0.0
+
+    view = show[show["risk_level"].isin(levels)]
+    view = view[(view["fraud_score"] >= score_range[0]) & (view["fraud_score"] <= score_range[1])]
+    if keyword:
+        ids = view["TransactionID"].astype(str) if "TransactionID" in view.columns else pd.Series(index=view.index)
+        view = view[ids.str.contains(keyword, na=False)]
+    if has_amt:
+        amt = pd.to_numeric(view["TransactionAmt"], errors="coerce")
+        view = view[amt >= amt_min]
+        if amt_max > 0:
+            view = view[amt <= amt_max]
+    if sort_by == "分数从高到低":
+        view = view.sort_values("fraud_score", ascending=False)
+    elif sort_by == "分数从低到高":
+        view = view.sort_values("fraud_score", ascending=True)
+    elif sort_by == "金额从高到低" and has_amt:
+        view = view.sort_values("TransactionAmt", ascending=False)
+    else:
+        view = view.assign(_rk=view["risk_level"].map({"高风险": 0, "关注": 1, "正常": 2})).sort_values("_rk")
+
+    pages = max(1, int(np.ceil(len(view) / page_size)))
+    pcol, _ = st.columns([1, 3])
+    with pcol:
+        page_no = st.number_input("页码", min_value=1, max_value=pages, value=1, step=1)
+    start = (page_no - 1) * page_size
+    page_df = view.iloc[start:start + page_size]
+    st.markdown(table_html(df, page_df, start), unsafe_allow_html=True)
+    st.caption("共 %d 条，第 %d/%d 页；当前页 %d 条。" % (len(view), page_no, pages, len(page_df)))
+
+    with st.expander("单行明细与 Top3 判定原因", expanded=False):
+        if len(page_df):
+            choice = st.selectbox("选择行（当前页）", list(range(len(page_df))),
+                                  format_func=lambda i: "第 %d 行 · %s · %s"
+                                  % (start + i + 1, page_df.iloc[i].get("ProductCD_pred", "-"),
+                                     page_df.iloc[i].get("risk_level", "-")))
+            row = page_df.iloc[int(choice)]
+            key_fields = [c for c in ["TransactionID", "TransactionAmt", "TransactionDT",
+                                      "ProductCD", "card1", "card4", "card6", "addr1",
+                                      "P_emaildomain", "DeviceType"] if c in row.index]
+            info = pd.DataFrame({"字段": key_fields, "值": [row[c] for c in key_fields]})
+            c1, c2 = st.columns([1, 1.2], gap="large")
+            with c1:
+                st.dataframe(info, use_container_width=True, hide_index=True)
+            with c2:
+                mode = batch["files"][0]["mode"] if batch.get("files") else "processed"
+                reasons = dl.top_reasons(row, mode)
+                if reasons:
+                    st.markdown("**Top3 贡献特征**")
+                    for r in reasons:
+                        st.markdown(
+                            '<div class="reason"><span>%s（值 %s）</span>'
+                            '<b>%+.4f</b></div>'
+                            % (r["feature"], ("%.4g" % r["value"]), r["contribution"]),
+                            unsafe_allow_html=True)
+                else:
+                    st.caption("该行未返回贡献值（processed 模式或数据缺少原始字段）。")
+
+    ui.section("导出", "保留原始列并在右侧追加结果列")
+    export_df = view.drop(columns=[c for c in ["_rk"] if c in view.columns], errors="ignore").copy()
+    status = st.session_state.get("status", {})
+    export_df["处置状态"] = [status.get(dl.row_key(r, i), "待处理")
+                          for i, (_, r) in enumerate(export_df.iterrows())]
+    c1, c2 = st.columns([1, 1], gap="small")
+    csv_bytes, csv_name = dl.export_bytes(export_df, "csv")
+    c1.download_button("导出 CSV", data=csv_bytes, file_name=csv_name,
+                       mime="text/csv", use_container_width=True)
+    xlsx_bytes, xlsx_name = dl.export_bytes(export_df, "xlsx")
+    c2.download_button("导出 Excel", data=xlsx_bytes, file_name=xlsx_name,
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        use_container_width=True)
 
-max_rows = 200
-rows_html = []
-for _, r in result.head(max_rows).iterrows():
-    risk = r["风险等级"]
-    dot_color = {"高风险": RED, "关注": AMBER, "正常": GREEN}[risk]
-    alert = ('<span class="badge b-alert">告警</span>'
-             if r["是否告警"] else '<span style="color:#CBD5E1">—</span>')
-    rows_html.append(
-        '<tr class="%s"><td class="num">%d</td>'
-        '<td><span class="dot" style="background:%s"></span>'
-        '<span class="pchip">%s</span></td>'
-        '<td class="num">%.4f</td><td class="num">%s</td>'
-        '<td><span class="badge %s">%s</span></td>'
-        '<td>%s</td><td>%s</td></tr>' % (
-            {"高风险": "high", "关注": "warn", "正常": ""}[risk],
-            int(r["行号"]), dot_color, html.escape(str(r["产品类别"])),
-            r["产品置信度"],
-            score_cell(float(r["欺诈分数"]), threshold),
-            {"高风险": "b-high", "关注": "b-warn", "正常": "b-ok"}[risk], risk,
-            alert, html.escape(str(r["处置建议"]))))
 
-st.markdown(
-    '<div class="table-wrap"><table class="grid"><thead><tr>'
-    '<th class="num">行号</th><th>产品类别</th><th class="num">置信度</th>'
-    '<th class="num">欺诈分数</th><th>风险等级</th><th>告警</th><th>处置建议</th>'
-    '</tr></thead><tbody>%s</tbody></table></div>' % "".join(rows_html),
-    unsafe_allow_html=True)
-if len(result) > max_rows:
-    st.caption("共 %d 行，仅展示前 %d 行；完整结果请导出 CSV。" % (len(result), max_rows))
+# ---------------------------------------------------------------- 单笔
+def page_single():
+    ui.page_head("单笔录入", "按分组填写关键字段，实时给出产品类别与欺诈判定",
+                 "默认值来自训练特征规格 · 阈值 %.2f" % TH)
+    defaults = dl.raw_defaults()
+    prod_opts = dl.category_choices("ProductCD")
+    card4_opts = dl.category_choices("card4")
+    card6_opts = dl.category_choices("card6")
+    pmail_opts = dl.category_choices("P_emaildomain")
+    rmail_opts = dl.category_choices("R_emaildomain")
+    dev_opts = dl.category_choices("DeviceType")
 
-# ---------- 单笔明细 ----------
-st.markdown(section_head("单笔分析"), unsafe_allow_html=True)
-with st.container(border=True):
-    default_idx = int(np.flatnonzero(result["是否告警"].values)[0]) if info["alert_count"] else 0
-    csel, _ = st.columns([1, 2.4], gap="large")
-    with csel:
-        row_id = st.selectbox("选择行号", result["行号"].tolist(), index=default_idx)
-    idx = int(row_id) - 1
-    score = float(result.loc[idx, "欺诈分数"])
-    risk = result.loc[idx, "风险等级"]
-    advice = str(result.loc[idx, "处置建议"])
-    color = RED if score >= threshold else (AMBER if score >= bundle.warn_threshold else GREEN)
-    prob_row = pd.Series(proba[idx], index=bundle.classes)
+    def pick(options, value):
+        return value if value in options else options[0]
 
-    d1, d2 = st.columns([1.35, 1], gap="large")
-    with d1:
-        st.markdown('<div class="card-title">产品类别概率（%）</div>', unsafe_allow_html=True)
-        st.altair_chart(prob_bars(prob_row), use_container_width=True)
-    with d2:
-        st.markdown('<div class="gauge-flex">%s</div>' % gauge_svg(score, threshold, color),
+    base = {
+        "s_amt": 100.0,
+        "s_dt": 86400,
+        "s_prod": pick(prod_opts, "W"),
+        "s_card1": safe_int(defaults.get("card1"), 0),
+        "s_card2": safe_int(defaults.get("card2"), 0),
+        "s_card4": pick(card4_opts, "visa"),
+        "s_card6": pick(card6_opts, "debit"),
+        "s_addr1": safe_int(defaults.get("addr1"), 300),
+        "s_addr2": safe_int(defaults.get("addr2"), 87),
+        "s_dist1": safe_float(defaults.get("dist1"), 10.0),
+        "s_pmail": pick(pmail_opts, "gmail.com"),
+        "s_rmail": pick(rmail_opts, "Unknown"),
+        "s_dev": pick(dev_opts, "desktop"),
+    }
+    for k, v in base.items():
+        st.session_state.setdefault(k, v)
+    st.session_state.setdefault("s_base", dict(defaults))
+
+    presets = dl.load_presets()
+    if not presets.empty:
+        st.caption("快速试用：加载完整交易档案（含模型特征），可在表单中继续修改关键字段。")
+        pcols = st.columns(min(3, len(presets)))
+        fields = [("TransactionAmt", "s_amt", float), ("TransactionDT", "s_dt", int),
+                  ("ProductCD", "s_prod", str), ("card1", "s_card1", int),
+                  ("card2", "s_card2", int), ("card4", "s_card4", str),
+                  ("card6", "s_card6", str), ("addr1", "s_addr1", int),
+                  ("addr2", "s_addr2", int), ("dist1", "s_dist1", float),
+                  ("P_emaildomain", "s_pmail", str), ("R_emaildomain", "s_rmail", str),
+                  ("DeviceType", "s_dev", str)]
+        for i, (_, row) in enumerate(presets.head(3).iterrows()):
+            label = str(row.get("预设", "样例 %d" % (i + 1)))
+            if pcols[i].button(label, use_container_width=True):
+                base_rec = {}
+                for col, val in row.items():
+                    if col == "预设" or pd.isna(val):
+                        continue
+                    base_rec[col] = val.item() if hasattr(val, "item") else val
+                st.session_state["s_base"] = base_rec
+                for col, key, cast in fields:
+                    if col in row.index and pd.notna(row[col]):
+                        try:
+                            st.session_state[key] = cast(row[col])
+                        except Exception:
+                            pass
+                st.rerun()
+
+    with st.form("single_form", clear_on_submit=False):
+        st.markdown('<div class="card-title">交易信息</div>', unsafe_allow_html=True)
+        a = st.columns(3)
+        amt = a[0].number_input("交易金额（TransactionAmt）", min_value=0.0,
+                                step=1.0, format="%.2f", key="s_amt")
+        dt = a[1].number_input("交易时间偏移（TransactionDT）", min_value=0,
+                               step=3600, key="s_dt")
+        prod = a[2].selectbox("交易产品（ProductCD）", prod_opts, key="s_prod")
+
+        st.markdown('<div class="card-title" style="margin-top:8px">卡片信息</div>',
                     unsafe_allow_html=True)
-        st.markdown(
-            '<div class="detail-foot">风险等级 <span class="badge %s">%s</span>'
-            '　处置建议：%s</div>' % (
-                {"高风险": "b-high", "关注": "b-warn", "正常": "b-ok"}[risk],
-                risk, html.escape(advice)),
-            unsafe_allow_html=True)
+        b = st.columns(4)
+        card1 = b[0].number_input("card1", min_value=0, step=1, key="s_card1")
+        card2 = b[1].number_input("card2", min_value=0, step=1, key="s_card2")
+        card4 = b[2].selectbox("card4", card4_opts, key="s_card4")
+        card6 = b[3].selectbox("card6", card6_opts, key="s_card6")
 
-# ---------- 样例对照 ----------
-if labels is not None and len(labels) == len(result):
-    st.markdown(section_head("样例核对"), unsafe_allow_html=True)
-    cmp = result.copy()
-    cmp["真实产品"] = labels["ProductCD"].values
-    cmp["真实欺诈"] = labels["isFraud"].values
-    ok_prod = int((cmp["产品类别"] == cmp["真实产品"]).sum())
-    ok_fraud = int((cmp["是否告警"].astype(int) == cmp["真实欺诈"]).sum())
-    with st.container(border=True):
-        st.markdown(
-            '<span class="badge b-ok">产品命中 %d / %d</span>&nbsp;&nbsp;'
-            '<span class="badge b-ok">欺诈判定一致 %d / %d</span>'
-            '<span style="color:#94A3B8;font-size:11px;margin-left:10px;">'
-            '仅演示核对，不代表整体性能</span>'
-            % (ok_prod, len(cmp), ok_fraud, len(cmp)), unsafe_allow_html=True)
-        rows = []
-        for _, r in cmp.iterrows():
-            pm_ok = r["产品类别"] == r["真实产品"]
-            fm_ok = int(r["是否告警"]) == int(r["真实欺诈"])
-            rows.append(
-                '<tr><td class="num">%d</td><td>%s</td><td>%s</td>'
-                '<td>%s</td><td class="num">%.4f</td><td>%s</td><td>%s</td></tr>' % (
-                    int(r["行号"]), html.escape(str(r["产品类别"])),
-                    html.escape(str(r["真实产品"])),
-                    '<span class="badge b-ok">✓</span>' if pm_ok
-                    else '<span class="badge b-high">✗</span>',
-                    r["欺诈分数"], "是" if int(r["真实欺诈"]) else "否",
-                    '<span class="badge b-ok">✓</span>' if fm_ok
-                    else '<span class="badge b-high">✗</span>'))
-        st.markdown(
-            '<div class="table-wrap"><table class="grid"><thead><tr>'
-            '<th class="num">行号</th><th>预测产品</th><th>真实产品</th><th>产品</th>'
-            '<th class="num">欺诈分数</th><th>真实欺诈</th><th>判定</th>'
-            '</tr></thead><tbody>%s</tbody></table></div>' % "".join(rows),
-            unsafe_allow_html=True)
+        st.markdown('<div class="card-title" style="margin-top:8px">地址与邮箱</div>',
+                    unsafe_allow_html=True)
+        c = st.columns(5)
+        addr1 = c[0].number_input("addr1", min_value=0, step=1, key="s_addr1")
+        addr2 = c[1].number_input("addr2", min_value=0, step=1, key="s_addr2")
+        dist1 = c[2].number_input("dist1", min_value=0.0, step=1.0, key="s_dist1")
+        pmail = c[3].selectbox("P_emaildomain", pmail_opts, key="s_pmail")
+        rmail = c[4].selectbox("R_emaildomain", rmail_opts, key="s_rmail")
 
-st.markdown(
-    '<div style="margin-top:28px;padding-top:14px;border-top:1px solid #E2E8F0;'
-    'display:flex;justify-content:space-between;color:#94A3B8;font-size:10.5px;">'
-    '<span>银行数据管理平台 · 风控分析工作台</span>'
-    '<span>模型与预处理来自线A · 样例来自线B · 阈值 %.2f</span></div>' % threshold,
-    unsafe_allow_html=True)
+        st.markdown('<div class="card-title" style="margin-top:8px">设备信息</div>',
+                    unsafe_allow_html=True)
+        dev = st.selectbox("DeviceType", dev_opts, key="s_dev")
+
+        submitted = st.form_submit_button("开始判定", use_container_width=True)
+
+    if submitted:
+        if amt <= 0:
+            st.error("交易金额必须大于 0。")
+        else:
+            record = dict(st.session_state.get("s_base") or defaults)
+            record.update({"TransactionAmt": float(amt), "TransactionDT": int(dt),
+                           "ProductCD": prod, "card1": int(card1), "card2": int(card2),
+                           "card4": card4, "card6": card6, "addr1": int(addr1),
+                           "addr2": int(addr2), "dist1": float(dist1),
+                           "P_emaildomain": pmail, "R_emaildomain": rmail,
+                           "DeviceType": dev})
+            try:
+                st.session_state["single"] = dl.predict_one(record)
+            except Exception as exc:
+                st.error("判定失败：%s" % exc)
+
+    result = st.session_state.get("single")
+    if result:
+        ui.section("判定结果", "产品类别 + 欺诈分数 + 处置建议 + Top3 原因")
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([1, 1, 1.3], gap="large")
+            score = float(result["fraud_score"])
+            risk = result["risk_level"]
+            color = dl.RISK_COLOR.get(risk, ui.GREEN)
+            with c1:
+                st.markdown('<div class="gauge-flex">%s</div>'
+                            % ui.gauge_svg(score, TH, color), unsafe_allow_html=True)
+            with c2:
+                st.markdown('<div class="card-title">交易分类</div>', unsafe_allow_html=True)
+                st.markdown('<div style="font-size:34px;font-weight:700;color:#1D4ED8">%s</div>'
+                            % result["product"], unsafe_allow_html=True)
+                st.caption("产品置信度 %.4f" % result["product_confidence"])
+                st.markdown("风险等级 %s ｜ 处置 %s"
+                            % (ui.badge(risk), ui.badge(risk, result["decision"])),
+                            unsafe_allow_html=True)
+                st.caption("告警阈值 %.2f · 关注线 %.2f" % (TH, WARN))
+            with c3:
+                st.markdown('<div class="card-title">Top3 判定原因</div>', unsafe_allow_html=True)
+                for r in result.get("top_reasons", []):
+                    st.markdown('<div class="reason"><span>%s（值 %s）</span><b>%+.4f</b></div>'
+                                % (r["feature"], ("%.4g" % r["value"]), r["contribution"]),
+                                unsafe_allow_html=True)
+                if not result.get("top_reasons"):
+                    st.caption("未返回贡献值。")
+
+
+# ---------------------------------------------------------------- 告警中心
+def page_alerts():
+    ui.page_head("告警中心", "筛选高风险告警、查看明细并完成处置标记与导出",
+                 "数据源：批量检测结果或结果 CSV")
+    batch = st.session_state.get("batch")
+    df = None
+    mode = "processed"
+    if batch and batch.get("df") is not None and not batch["df"].empty:
+        df = batch["df"].copy()
+        mode = batch["files"][0]["mode"] if batch.get("files") else "processed"
+        st.caption("使用本次批量检测结果：%d 笔（%s）" % (len(df), batch.get("ts", "-")))
+    else:
+        up = st.file_uploader("没有批量结果时，可上传此前导出的结果 CSV", type=["csv"])
+        if up is not None:
+            try:
+                df = dl.read_bytes(up.getvalue())
+            except Exception as exc:
+                st.error("读取失败：%s" % exc)
+        if df is None:
+            with st.container(border=True):
+                st.markdown('<div class="card-title">暂无告警数据</div>'
+                            '<div class="card-hint" style="margin-top:6px;line-height:1.8">'
+                            '先到「批量检测」运行一次检测，或上传带 risk_level / fraud_score 的结果 CSV。</div>',
+                            unsafe_allow_html=True)
+                if st.button("去批量检测"):
+                    goto("批量检测")
+            return
+
+    if "fraud_score" not in df.columns or "risk_level" not in df.columns:
+        st.error("结果文件缺少 fraud_score / risk_level 列，请重新导出。")
+        return
+
+    status = st.session_state.setdefault("status", {})
+    ui.section("告警统计", "按等级与告警率汇总")
+    counts = df["risk_level"].value_counts()
+    cols = st.columns(5, gap="small")
+    cards = [
+        ("告警总数", int(counts.get("高风险", 0)), "分数 ≥ %.2f" % TH, "alert", ui.RED, "#FEF2F2"),
+        ("关注", int(counts.get("关注", 0)), "待复核", "eye", ui.AMBER, "#FFFBEB"),
+        ("正常", int(counts.get("正常", 0)), "可放行", "target", ui.GREEN, "#F0FDF4"),
+        ("告警率", "%.1f%%" % (100 * counts.get("高风险", 0) / len(df)), "占全部交易", "pie", ui.PRIMARY, "#EFF6FF"),
+        ("已处置", "%d" % sum(1 for v in status.values() if v in ("已复核", "已拦截")), "会话内标记", "shield", "#0E7490", "#ECFEFF"),
+    ]
+    for c, (label, value, sub, ic, fg, bg) in zip(cols, cards):
+        c.markdown(ui.kpi(label, str(value), sub, ic, fg, bg), unsafe_allow_html=True)
+
+    ui.section("告警筛选", "等级、分数与金额")
+    f1, f2, f3 = st.columns([1.2, 1.2, 1.2], gap="small")
+    with f1:
+        levels = st.multiselect("风险等级", dl.RISK_ORDER, default=["高风险"], key="alert_levels")
+    with f2:
+        score_range = st.slider("分数区间", 0.0, 1.0, (float(TH), 1.0), 0.01, key="alert_scores")
+    with f3:
+        keyword = st.text_input("搜索交易 ID", "", key="alert_kw")
+
+    view = df[df["risk_level"].isin(levels)]
+    view = view[(view["fraud_score"] >= score_range[0]) & (view["fraud_score"] <= score_range[1])]
+    if keyword and "TransactionID" in view.columns:
+        view = view[view["TransactionID"].astype(str).str.contains(keyword, na=False)]
+    view = view.sort_values("fraud_score", ascending=False).reset_index(drop=True)
+
+    ui.section("Top10 高风险", "优先处理")
+    rename = {"TransactionID": "交易 ID", "TransactionAmt": "金额",
+              "ProductCD_pred": "产品", "fraud_score": "欺诈分数",
+              "risk_level": "风险等级", "decision": "处置"}
+    top = view.head(10)[[c for c in rename if c in view.columns]].rename(columns=rename)
+    st.dataframe(top, use_container_width=True, hide_index=True)
+
+    ui.section("告警列表", "选择行后可标记处置状态")
+    st.markdown(table_html(df, view.head(200), 0), unsafe_allow_html=True)
+    st.caption("共 %d 条，展示前 200 条；导出包含全部筛选结果。" % len(view))
+
+    if len(view):
+        pick = st.selectbox("选择告警行", list(range(min(len(view), 200))),
+                            format_func=lambda i: "第 %d 行 · %s · 分数 %.4f · %s"
+                            % (i + 1, view.iloc[i].get("TransactionID", "-"),
+                               float(view.iloc[i].get("fraud_score", 0)),
+                               view.iloc[i].get("risk_level", "-")))
+        row = view.iloc[int(pick)]
+        key = dl.row_key(row, int(pick))
+        current = status.get(key, "待处理")
+        c1, c2, c3, c4 = st.columns([1, 1, 1, 2], gap="small")
+        if c1.button("标记已复核", use_container_width=True):
+            status[key] = "已复核"
+            st.rerun()
+        if c2.button("标记已拦截", use_container_width=True):
+            status[key] = "已拦截"
+            st.rerun()
+        if c3.button("重置", use_container_width=True):
+            status.pop(key, None)
+            st.rerun()
+        c4.markdown("当前状态：%s" % current)
+
+        with st.expander("查看该告警明细"):
+            reasons = dl.top_reasons(row, mode)
+            info_cols = [c for c in ["TransactionID", "TransactionAmt", "TransactionDT",
+                                     "ProductCD", "card1", "card4", "card6", "addr1"]
+                         if c in row.index]
+            st.dataframe(pd.DataFrame({"字段": info_cols, "值": [row[c] for c in info_cols]}),
+                         use_container_width=True, hide_index=True)
+            if reasons:
+                st.markdown("**Top3 贡献特征**")
+                for r in reasons:
+                    st.markdown('<div class="reason"><span>%s（值 %s）</span><b>%+.4f</b></div>'
+                                % (r["feature"], ("%.4g" % r["value"]), r["contribution"]),
+                                unsafe_allow_html=True)
+
+    ui.section("导出处置结果", "附带处置状态")
+    out = view.copy()
+    out["处置状态"] = [status.get(dl.row_key(r, i), "待处理") for i, (_, r) in enumerate(out.iterrows())]
+    c1, c2 = st.columns(2, gap="small")
+    b1, n1 = dl.export_bytes(out, "csv")
+    c1.download_button("导出 CSV", data=b1, file_name=n1, mime="text/csv", use_container_width=True)
+    b2, n2 = dl.export_bytes(out, "xlsx")
+    c2.download_button("导出 Excel", data=b2, file_name=n2,
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       use_container_width=True)
+
+
+# ---------------------------------------------------------------- 模型说明
+def page_model():
+    ui.page_head("模型说明", "v2 正式模型的指标、选型、训练与可信性验证",
+                 "演示口径：阈值 0.17 / 关注 0.08 / 严格 0.11")
+    fm = load_json(MODEL_DIR / "metrics_fraud_final.json")
+    pm = load_json(MODEL_DIR / "metrics_product_classifier_final.json")
+    tuned = fm["tuned_threshold"]
+    cols = st.columns(6, gap="small")
+    cards = [
+        ("Accuracy", "%.2f%%" % (100 * tuned["accuracy"]), "欺诈检测"),
+        ("F1-score", "%.2f%%" % (100 * tuned["f1"]), "阈值 0.17"),
+        ("误报率 FPR", "%.2f%%" % (100 * tuned["fpr"]), "测试集"),
+        ("ROC-AUC", "%.4f" % tuned["roc_auc"], "排序能力"),
+        ("PR-AUC", "%.4f" % tuned["pr_auc"], "不平衡场景"),
+        ("产品分类", "%.2f%%" % (100 * pm["测试集"]["accuracy"]),
+         "Macro-F1 %.2f%%" % (100 * pm["测试集"]["f1_macro"])),
+    ]
+    for c, (label, value, sub) in zip(cols, cards):
+        c.markdown(ui.kpi(label, value, sub, "target", ui.PRIMARY, "#EFF6FF"),
+                   unsafe_allow_html=True)
+
+    ui.section("模型选型", "欺诈与产品任务的候选对比（12 万行子样本）")
+    c1, c2 = st.columns(2, gap="large")
+    with c1:
+        data = pd.DataFrame(load_json(MODEL_DIR / "model_selection_fraud.json")["results"])
+        cols = ["模型", "Accuracy", "F1", "误报率FPR", "ROC-AUC"]
+        st.markdown('<div class="card-title">异常交易检测</div>', unsafe_allow_html=True)
+        st.dataframe(data[cols].round(4), use_container_width=True, hide_index=True)
+    with c2:
+        data = pd.DataFrame(load_json(MODEL_DIR / "model_selection_product.json")["results"])
+        cols = ["模型", "Accuracy", "Macro-F1", "训练耗时s"]
+        st.markdown('<div class="card-title">数据分类</div>', unsafe_allow_html=True)
+        st.dataframe(data[cols].round(4), use_container_width=True, hide_index=True)
+
+    ui.section("实验图表", "点击标签切换")
+    tabs = st.tabs(["评估曲线", "训练与调参", "消融与可信性", "误报与捕获"])
+    with tabs[0]:
+        a, b = st.columns(2, gap="large")
+        a.image(str(FIG / "final_roc_pr.png"), caption="v2 ROC / PR 曲线", use_container_width=True)
+        b.image(str(FIG / "product_confusion_matrix_final.png"),
+                caption="产品分类混淆矩阵（归一化）", use_container_width=True)
+    with tabs[1]:
+        a, b = st.columns(2, gap="large")
+        a.image(str(FIG / "learning_curve.png"), caption="学习曲线", use_container_width=True)
+        b.image(str(FIG / "hp_overview.png"), caption="超参数实验总览", use_container_width=True)
+        a2, b2 = st.columns(2, gap="large")
+        a2.image(str(FIG / "train_curve_loss.png"), caption="训练损失曲线", use_container_width=True)
+        b2.image(str(FIG / "train_curve_f1.png"), caption="训练 F1 曲线", use_container_width=True)
+    with tabs[2]:
+        a, b = st.columns(2, gap="large")
+        a.image(str(FIG / "ablation_comparison.png"), caption="消融实验", use_container_width=True)
+        b.image(str(FIG / "time_split_compare_v2.png"), caption="时间切分外推对比", use_container_width=True)
+        a2, b2 = st.columns(2, gap="large")
+        a2.image(str(FIG / "calibration_reliability.png"),
+                 caption="概率校准可靠性", use_container_width=True)
+        b2.image(str(FIG / "subgroup_recall.png"), caption="子群体召回差异", use_container_width=True)
+    with tabs[3]:
+        a, b = st.columns(2, gap="large")
+        a.image(str(FIG / "fp_error_analysis.png"), caption="误报归因", use_container_width=True)
+        b.image(str(FIG / "topk_capture_curve.png"), caption="Top-K 捕获曲线", use_container_width=True)
+
+    ui.section("阈值策略", "全部由验证集推导")
+    th = fm.get("thresholds", {})
+    st.markdown(
+        "| 阈值 | 数值 | 用途 |\n| --- | --- | --- |\n"
+        "| 告警线 | %.2f | 验证集 F1 最优 |\n"
+        "| 关注线 | %.2f | 召回优先的复核线 |\n"
+        "| 严格线 | %.2f | 误报率 ≤ 0.5%% |\n"
+        % (th.get("alert", TH), th.get("warn", WARN), th.get("strict", STRICT)))
+    st.caption(th.get("policy", ""))
+
+
+# ---------------------------------------------------------------- 使用说明
+def page_help():
+    ui.page_head("使用说明", "三步上手、错误码与数据局限", "线C 交付 · v2")
+    ui.section("三步上手", "从上传到导出")
+    cols = st.columns(3, gap="large")
+    steps = [
+        ("1 · 准备数据", "原始交易 CSV 至少包含 8 个必填列；或直接使用预处理后的 422 列文件。"),
+        ("2 · 运行检测", "在「批量检测」上传并点击开始；或到「单笔录入」填表单。"),
+        ("3 · 处置导出", "在「告警中心」筛选高风险、标记处置状态并导出 CSV / Excel。"),
+    ]
+    for c, (title, desc) in zip(cols, steps):
+        with c, st.container(border=True):
+            st.markdown('<div class="card-title">%s</div>'
+                        '<div class="card-hint" style="margin-top:6px;line-height:1.8">%s</div>'
+                        % (title, desc), unsafe_allow_html=True)
+
+    ui.section("错误码", "与线B B8 上传校验规范一致")
+    errors = pd.DataFrame([
+        ("E01", "缺少必填列", "缺少以下列：xxx，请检查表头"),
+        ("E02", "类型错误", "某行某列不是数值"),
+        ("E03", "取值越界", "金额、产品代码或类别不在允许范围"),
+        ("E04", "空表", "文件为空，请上传至少 1 行数据"),
+        ("E05", "行数超限", "超过 20 万行上限，请拆分后上传"),
+        ("E06", "编码错误", "文件编码应为 UTF-8 或 GBK"),
+        ("E07", "模型缺失", "模型文件缺失，请检查 models 目录"),
+    ], columns=["错误码", "含义", "前端展示"])
+    st.dataframe(errors, use_container_width=True, hide_index=True)
+
+    ui.section("字段说明与样例", "引用线B交付物")
+    c1, c2, c3 = st.columns(3, gap="small")
+    if (B_DIR / "B3_字段说明表.xlsx").exists():
+        c1.download_button("下载字段说明表（xlsx）",
+                           data=(B_DIR / "B3_字段说明表.xlsx").read_bytes(),
+                           file_name="B3_字段说明表.xlsx", use_container_width=True)
+    if (B_DIR / "B4_数据清洗报告.pdf").exists():
+        c2.download_button("下载数据清洗报告（pdf）",
+                           data=(B_DIR / "B4_数据清洗报告.pdf").read_bytes(),
+                           file_name="B4_数据清洗报告.pdf", use_container_width=True)
+    if dl.SAMPLE_PROCESSED.exists():
+        c3.download_button("下载 10 行预处理样例（csv）",
+                           data=dl.SAMPLE_PROCESSED.read_bytes(),
+                           file_name="模型输入样例.csv", use_container_width=True)
+
+    ui.section("数据与模型局限", "如实说明")
+    st.markdown(
+        "- 身份表只覆盖 **24.42%** 的交易，缺失部分由模型按缺失值处理；\n"
+        "- 匿名特征（V1–V339）不可直接业务解释，本系统用 Top3 贡献给出相对线索；\n"
+        "- 随机留出集 F1 81.99%，但**按时间切分**外推时 F1 约 51.75%，已在模型说明页展示；\n"
+        "- 原始格式上传必须包含 8 个必填列；表格上限 20 万行/文件，超过请拆分。")
+    st.caption("如有问题，请先查看控制台错误码；模型文件缺失时启动脚本会给出提示。")
+
+
+# ---------------------------------------------------------------- 入口
+def main():
+    if "_goto" in st.session_state:
+        st.session_state["nav"] = st.session_state.pop("_goto")
+    ui.topbar(TH)
+    page = ui.nav(BUNDLE)
+    if page == "概览":
+        page_overview()
+    elif page == "批量检测":
+        page_batch()
+    elif page == "单笔录入":
+        page_single()
+    elif page == "告警中心":
+        page_alerts()
+    elif page == "模型说明":
+        page_model()
+    elif page == "使用说明":
+        page_help()
+    ui.footer()
+
+
+if __name__ == "__main__":
+    main()
