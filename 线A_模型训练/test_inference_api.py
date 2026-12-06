@@ -21,6 +21,7 @@
 import os
 import sys
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -55,6 +56,11 @@ def main():
     check("T1.3 分数在 [0,1]", res["fraud_score"].between(0, 1).all())
     check("T1.4 风险等级取值合法",
           set(res["risk_level"]) <= {"高风险", "关注", "正常"})
+    # processed 模式下类别列已是编码整数, 分数必须与直接推理完全一致,
+    # 防止"把编码当原始字符串再映射"导致类别特征被整体填成 Unknown
+    direct = b.fraud.predict(d[b.features].astype(float))
+    diff = float(np.max(np.abs(res["fraud_score"].to_numpy() - direct)))
+    check("T1.5 预处理模式分数与直接推理一致", diff < 2e-6, diff)
 
     print("\nT2 三级分级边界")
     b0 = b.threshold

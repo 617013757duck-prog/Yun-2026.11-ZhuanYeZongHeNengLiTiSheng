@@ -171,7 +171,8 @@ def _align(df: pd.DataFrame, mode: str):
     cols = {}
     for c in b.features:
         if c in df.columns:
-            if c in b.categorical:
+            # processed 模式下类别列已是编码后的整数, 不能按原始字符串再映射一次
+            if mode == "raw" and c in b.categorical:
                 mapping = b.label_encoding[c]
                 s = df[c].astype(str).map(mapping)
                 unknown = int(mapping.get("Unknown", 0))

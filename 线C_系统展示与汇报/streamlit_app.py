@@ -208,7 +208,7 @@ def page_overview():
 
     ui.section("版本与口径", "结题版本")
     st.info("正式模型：LightGBM v2（`lgbm_fraud_final.txt` / `lgbm_product_classifier_final.txt`）；"
-            "告警阈值 0.17、关注线 0.08、严格线 0.11 均由验证集推导并随模型产物携带。"
+            "告警阈值 0.17、关注线 0.08、严格线 0.11（备选）均由验证集推导并随模型产物携带。"
             "期中 v1 仅用于历史对照。")
 
 
@@ -262,7 +262,7 @@ def page_batch():
         with c2:
             threshold = st.slider("告警阈值", 0.02, 0.50, float(TH), 0.01,
                                   help="默认取模型产物的验证集最优阈值；调整后只重算等级，不重新推理")
-            st.caption("关注线固定为 %.2f；严格线 %.2f（误报率 ≤0.5%%）" % (WARN, STRICT))
+            st.caption("关注线固定为 %.2f；严格线（备选）%.2f（误报预算 ≤0.5%%）" % (WARN, STRICT))
         b1, b2, b3 = st.columns([1, 1, 1.2])
         run = b1.button("开始检测", type="primary", use_container_width=True)
         sample_p = b2.button("加载 10 行样例（预处理）", use_container_width=True)
@@ -762,7 +762,7 @@ def page_model():
         "| 阈值 | 数值 | 用途 |\n| --- | --- | --- |\n"
         "| 告警线 | %.2f | 验证集 F1 最优 |\n"
         "| 关注线 | %.2f | 召回优先的复核线 |\n"
-        "| 严格线 | %.2f | 误报率 ≤ 0.5%% |\n"
+        "| 严格线（备选） | %.2f | 误报预算 ≤ 0.5%% |\n"
         % (th.get("alert", TH), th.get("warn", WARN), th.get("strict", STRICT)))
     st.caption(th.get("policy", ""))
 
@@ -814,7 +814,7 @@ def page_help():
     st.markdown(
         "- 身份表只覆盖 **24.42%** 的交易，缺失部分由模型按缺失值处理；\n"
         "- 匿名特征（V1–V339）不可直接业务解释，本系统用 Top3 贡献给出相对线索；\n"
-        "- 随机留出集 F1 81.99%，但**按时间切分**外推时 F1 约 51.75%，已在模型说明页展示；\n"
+        "- 随机留出集 F1 81.99%，但**按时间切分**外推、重校准阈值后 F1 约 53.62%（AUC 0.9002），已在模型说明页展示；\n"
         "- 原始格式上传必须包含 8 个必填列；表格上限 20 万行/文件，超过请拆分。")
     st.caption("如有问题，请先查看控制台错误码；模型文件缺失时启动脚本会给出提示。")
 
